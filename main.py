@@ -1,10 +1,14 @@
 import os
-import time 
+import time
 from urllib.parse import urljoin, urlparse
 from playwright.sync_api import sync_playwright
 import requests
 
-START_URL = "https://gustineusd.org"
+SCHOOL_SITES = {
+    "gustine_usd": "https://www.gustineusd.org/documents/",
+    "delhi_usd": "https://www.delhi.k12.ca.us/documents",
+}
+
 SAVE_FOLDER = "downloaded_pdfs"
 HISTORY_FILE = "history.txt"  # Permanent log of downloaded URLs
 
@@ -22,127 +26,141 @@ else:
 
 print(f"Loaded {len(downloaded_pdfs)} previously downloaded PDFs from history.")
 
-# setup crawling with trackers
-pages_to_visit = [START_URL]  # pages to check for links
-visited_pages = set()  # pages we've already visited
 new_downloads_count = 0  # tracks only new PDFs downloaded during this run
+total_visited_count = 0  # tracks total folders visited across all schools
 
 with sync_playwright() as p:
 
-  # UPGRADE 4: Changed to headless=True so the browser runs silently in the background
+  # Changed to headless=True so the browser runs silently in the background
   browser = p.chromium.launch(headless=True)
 
   # Open history.txt in append mode ('a') so new URLs are saved immediately
   with open(HISTORY_FILE, "a", encoding="utf-8") as history_log:
 
-    # loop while there are folders left in the pages_to_visit list (and under MAX_PAGES limit)
-    while pages_to_visit and len(visited_pages) < MAX_PAGES:
-      current_url = pages_to_visit.pop(0)
+    # Loop through every school in SCHOOL_SITES
+    for school_name, start_url in SCHOOL_SITES.items():
+      print(f"\n==========================================")
+      print(f"STARTING SCHOOL: {school_name} ({start_url})")
+      print(f"==========================================")
 
-      # skip if we've already visited this page
+      # setup crawling with trackers for the current school
+      pages_to_visit = [start_url]  # pages to check for links
+      visited_pages = set()  # pages we've already visited
+      school_save_folder = os.path.join(SAVE_FOLDER, school_name)
 
-      if current_url in visited_pages:
-        continue
-      visited_pages.add(current_url)
+      # loop while there are folders left in the pages_to_visit list (and under MAX_PAGES limit)
+      while pages_to_visit and len(visited_pages) < MAX_PAGES:
+        current_url = pages_to_visit.pop(0)
 
-      # Show how many pages we've visited vs. how many are left in line
+        # skip if we've already visited this page
 
-      print(
-          f"\n[{len(visited_pages)} visited | {len(pages_to_visit)} in queue]"
-          f" Scanning folder: {current_url}"
-      )
-
-      page = browser.new_page()
-      try:
-        page.goto(current_url, wait_until="domcontentloaded")
-
-        # Wait until at least one link appears on the screen
-
-        page.wait_for_selector("a", timeout=10000)
-        page.wait_for_timeout(2000)
-
-        # Get all the links on the page
-
-        links = page.eval_on_selector_all(
-            "a[href]", "elements => elements.map(e => e.getAttribute('href'))"
-        )
-      except Exception as e:
-        print(f"Error loading page {current_url} due to error: {e}")
-        page.close()
-        continue
-      page.close()
-
-      for link in links:
-        if not link:
+        if current_url in visited_pages:
           continue
+        visited_pages.add(current_url)
+        total_visited_count += 1
 
-        full_url = urljoin(current_url, link)
-        clean_path = urlparse(full_url).path
+        # Dynamically get the domain for the current school (ignoring 'www.')
+        current_domain = urlparse(current_url).netloc.replace("www.", "")
 
-        # CASE A: Download PDF using Python 'requests' (uses almost zero memory)
+        # Show how many pages we've visited vs. how many are left in line
 
-        if clean_path.lower().endswith(".pdf"):
-          if full_url not in downloaded_pdfs:
-            # UPGRADE 1: Create matching local subfolders based on the current page's URL path
-            page_path = urlparse(current_url).path
-            rel_folder = page_path.replace("/documents", "", 1).strip("/")
-            target_folder = (
-                os.path.join(SAVE_FOLDER, *rel_folder.split("/"))
-                if rel_folder
-                else SAVE_FOLDER
-            )
-            os.makedirs(target_folder, exist_ok=True)
+        print(
+            f"\n[{school_name} | {len(visited_pages)} visited |"
+            f" {len(pages_to_visit)} in queue] Scanning folder: {current_url}"
+        )
 
-            filename = os.path.basename(clean_path)
-            filepath = os.path.join(target_folder, filename)
+        page = browser.new_page()
+        try:
+          page.goto(current_url, wait_until="domcontentloaded")
 
-            # Safety net: If two files in the SAME subfolder still have the exact same name, add _1, _2, etc.
-            base_name, extension = os.path.splitext(filename)
-            counter = 1
-            while os.path.exists(filepath):
-              filename = f"{base_name}_{counter}{extension}"
+          # Wait until at least one link appears on the screen
+
+          page.wait_for_selector("a", timeout=10000)
+          page.wait_for_timeout(2000)
+
+          # Get all the links on the page
+
+          links = page.eval_on_selector_all(
+              "a[href]", "elements => elements.map(e => e.getAttribute('href'))"
+          )
+        except Exception as e:
+          print(f"Error loading page {current_url} due to error: {e}")
+          page.close()
+          continue
+        page.close()
+
+        for link in links:
+          if not link:
+            continue
+
+          full_url = urljoin(current_url, link)
+          clean_path = urlparse(full_url).path
+
+          # CASE A: Download PDF using Python 'requests' (uses almost zero memory)
+
+          if clean_path.lower().endswith(".pdf"):
+            if full_url not in downloaded_pdfs:
+              # Create matching local subfolders inside this specific school's folder
+              page_path = urlparse(current_url).path
+              rel_folder = page_path.replace("/documents", "", 1).strip("/")
+              target_folder = (
+                  os.path.join(school_save_folder, *rel_folder.split("/"))
+                  if rel_folder
+                  else school_save_folder
+              )
+              os.makedirs(target_folder, exist_ok=True)
+
+              filename = os.path.basename(clean_path)
               filepath = os.path.join(target_folder, filename)
-              counter += 1
 
-            # Show running total of newly downloaded PDFs
+              #  If two files in the SAME subfolder still have the exact same name, add _1, _2, etc.
+              base_name, extension = os.path.splitext(filename)
+              counter = 1
+              while os.path.exists(filepath):
+                filename = f"{base_name}_{counter}{extension}"
+                filepath = os.path.join(target_folder, filename)
+                counter += 1
 
-            print(
-                f"  -> Downloading ({new_downloads_count + 1}): {filepath}"
-            )
+              # Show running total of newly downloaded PDFs
 
-            # Stream directly to disk with requests
+              print(
+                  f"  -> Downloading ({new_downloads_count + 1}): {filepath}"
+              )
 
-            with requests.get(full_url, stream=True) as r:
-              if r.ok:
-                with open(filepath, "wb") as f:
-                  for chunk in r.iter_content(chunk_size=8192):
-                    f.write(chunk)
+              # Stream directly to disk with requests
 
-                # UPGRADE 3: Only mark as downloaded AFTER the file successfully saves
-                downloaded_pdfs.add(full_url)
-                new_downloads_count += 1
+              with requests.get(full_url, stream=True) as r:
+                if r.ok:
+                  with open(filepath, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=8192):
+                      f.write(chunk)
 
-                # Save URL to history.txt immediately so progress is never lost
+                  # Only mark as downloaded AFTER the file successfully saves
+                  downloaded_pdfs.add(full_url)
+                  new_downloads_count += 1
 
-                history_log.write(full_url + "\n")
-                history_log.flush()
+                  # Save URL to history.txt immediately so progress is never lost
 
-                # UPGRADE 4: Polite half-second pause so we don't overwhelm the server
-                time.sleep(0.5)
+                  history_log.write(full_url + "\n")
+                  history_log.flush()
 
-        # CASE B: Add subfolder to To-Do list
+                  # Polite half-second pause so we don't overwhelm the server
+                  time.sleep(0.5)
 
-        elif (
-            "/documents/" in clean_path
-            and "gustineusd.org" in urlparse(full_url).netloc
-        ):
-          if full_url not in visited_pages and full_url not in pages_to_visit:
-            pages_to_visit.append(full_url)
+          # CASE B: Add subfolder to To-Do list
+
+          elif (
+              "/documents/" in clean_path
+              and urlparse(full_url).netloc.replace("www.", "")
+              == current_domain
+          ):
+            if full_url not in visited_pages and full_url not in pages_to_visit:
+              pages_to_visit.append(full_url)
 
   browser.close()
 
 print(
-    f"\nFinished! Visited {len(visited_pages)} folders and downloaded"
-    f" {new_downloads_count} new PDFs ({len(downloaded_pdfs)} total in"
-    " history)."
+    f"\nFinished! Visited {total_visited_count} folders across"
+    f" {len(SCHOOL_SITES)} schools and downloaded {new_downloads_count} new"
+    f" PDFs ({len(downloaded_pdfs)} total in history)."
 )
