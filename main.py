@@ -1,9 +1,10 @@
 import os
+import time 
 from urllib.parse import urljoin, urlparse
 from playwright.sync_api import sync_playwright
 import requests
 
-START_URL = "https://www.gustineusd.org/documents"
+START_URL = "https://gustineusd.org"
 SAVE_FOLDER = "downloaded_pdfs"
 HISTORY_FILE = "history.txt"  # Permanent log of downloaded URLs
 
@@ -28,8 +29,8 @@ new_downloads_count = 0  # tracks only new PDFs downloaded during this run
 
 with sync_playwright() as p:
 
-  # launches physical browser if headless=False, browser physically opens
-  browser = p.chromium.launch(headless=False)
+  # UPGRADE 4: Changed to headless=True so the browser runs silently in the background
+  browser = p.chromium.launch(headless=True)
 
   # Open history.txt in append mode ('a') so new URLs are saved immediately
   with open(HISTORY_FILE, "a", encoding="utf-8") as history_log:
@@ -45,7 +46,7 @@ with sync_playwright() as p:
       visited_pages.add(current_url)
 
       # Show how many pages we've visited vs. how many are left in line
-      
+
       print(
           f"\n[{len(visited_pages)} visited | {len(pages_to_visit)} in queue]"
           f" Scanning folder: {current_url}"
@@ -82,14 +83,32 @@ with sync_playwright() as p:
 
         if clean_path.lower().endswith(".pdf"):
           if full_url not in downloaded_pdfs:
-            downloaded_pdfs.add(full_url)
-            new_downloads_count += 1
+            # UPGRADE 1: Create matching local subfolders based on the current page's URL path
+            page_path = urlparse(current_url).path
+            rel_folder = page_path.replace("/documents", "", 1).strip("/")
+            target_folder = (
+                os.path.join(SAVE_FOLDER, *rel_folder.split("/"))
+                if rel_folder
+                else SAVE_FOLDER
+            )
+            os.makedirs(target_folder, exist_ok=True)
+
             filename = os.path.basename(clean_path)
-            filepath = os.path.join(SAVE_FOLDER, filename)
+            filepath = os.path.join(target_folder, filename)
+
+            # Safety net: If two files in the SAME subfolder still have the exact same name, add _1, _2, etc.
+            base_name, extension = os.path.splitext(filename)
+            counter = 1
+            while os.path.exists(filepath):
+              filename = f"{base_name}_{counter}{extension}"
+              filepath = os.path.join(target_folder, filename)
+              counter += 1
 
             # Show running total of newly downloaded PDFs
 
-            print(f"  -> Downloading ({new_downloads_count}): {filename}")
+            print(
+                f"  -> Downloading ({new_downloads_count + 1}): {filepath}"
+            )
 
             # Stream directly to disk with requests
 
@@ -99,10 +118,17 @@ with sync_playwright() as p:
                   for chunk in r.iter_content(chunk_size=8192):
                     f.write(chunk)
 
+                # UPGRADE 3: Only mark as downloaded AFTER the file successfully saves
+                downloaded_pdfs.add(full_url)
+                new_downloads_count += 1
+
                 # Save URL to history.txt immediately so progress is never lost
 
                 history_log.write(full_url + "\n")
                 history_log.flush()
+
+                # UPGRADE 4: Polite half-second pause so we don't overwhelm the server
+                time.sleep(0.5)
 
         # CASE B: Add subfolder to To-Do list
 
